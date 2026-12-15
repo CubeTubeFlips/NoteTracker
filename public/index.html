@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NoteTrack</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        body {
+            font-family: Georgia, "Times New Roman", serif;
+            background: #e8e4dc;
+            margin: 0;
+            padding: 28px;
+            color: #171717;
+        }
+        main { max-width: 1100px; margin: 0 auto; }
+        h1 {
+            margin: 0 0 22px;
+            font-size: 32px;
+            letter-spacing: 2px;
+            text-align: center;
+        }
+        .charts {
+            display: grid;
+            grid-template-columns: minmax(0, 1.7fr) minmax(240px, 0.7fr);
+            gap: 16px;
+        }
+        section {
+            background: #fff;
+            border: 1px solid #1a1a1a;
+            padding: 16px;
+        }
+        section h2 {
+            margin: 0 0 12px;
+            font-size: 16px;
+            font-weight: normal;
+            letter-spacing: 1px;
+        }
+        .wide { grid-column: 1 / -1; }
+        .chart { height: 320px; }
+        .small-chart { height: 320px; }
+        label, select { font: 14px Arial, sans-serif; }
+        select {
+            padding: 6px 28px 6px 8px;
+            border: 1px solid #777;
+            background: white;
+        }
+        @media (max-width: 700px) {
+            body { padding: 12px; }
+            .charts { grid-template-columns: 1fr; }
+            .wide { grid-column: auto; }
+        }
+    </style>
+</head>
+<body>
+<main>
+    <h1>NoteTrack</h1>
+
+    <div class="charts">
+        <section>
+            <h2>Pitch Map</h2>
+            <div class="chart"><canvas id="staffChart"></canvas></div>
+        </section>
+        <section>
+            <h2>Time of Day</h2>
+            <div class="small-chart"><canvas id="scenarioChart"></canvas></div>
+        </section>
+        <section class="wide">
+            <h2>Notes by Hour</h2>
+            <label for="scenarioSelect">Show: </label>
+            <select id="scenarioSelect">
+                <option value="all">All scenarios</option>
+                <option value="morning">Morning</option>
+                <option value="afternoon">Afternoon</option>
+                <option value="evening">Evening</option>
+                <option value="night">Night</option>
+            </select>
+            <div class="chart"><canvas id="timelineChart"></canvas></div>
+        </section>
+    </div>
+</main>
+
+<script>
+    let timelineChart;
+    let staffChart;
+
+    const pitchNames = ["C3", "D3", "E3", "F3", "G3", "A3", "B3", "C4"];
+    const pitchPositions = {
+        C3: 0, D3: 1, E3: 2, F3: 3,
+        G3: 4, A3: 5, B3: 6, C4: 7
+    };
+
+    async function loadSummary() {
+        const response = await fetch("/api/notes/summary");
+        if (!response.ok) throw new Error("Could not load note data.");
+        const data = await response.json();
+
+        new Chart(document.getElementById("scenarioChart"), {
+            type: "doughnut",
+            data: {
+                labels: data.scenarios.map(row => row.scenario),
+                datasets: [{
+                    data: data.scenarios.map(row => row.total),
+                    backgroundColor: ["#b5c4b1", "#d0b98b", "#9caabc", "#77736d"],
+                    borderColor: "#fff"
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { position: "bottom" } }
+            }
+        });
+    }
+
+    async function loadStaff() {
+        const response = await fetch("/api/notes/staff");
+        if (!response.ok) throw new Error("Could not load the pitch map.");
+        const rows = await response.json();
+
+        const points = rows.map(row => {
+            const hour = Number(row.hour);
+            const pitch = pitchPositions[row.note_name];
+            if (pitch === undefined) return null;
+            return {
+                x: hour + (Number(row.minute) / 60),
+                y: pitch
+            };
+        }).filter(point => point !== null);
+
+        if (staffChart) staffChart.destroy();
+        staffChart = new Chart(document.getElementById("staffChart"), {
+            type: "scatter",
+            data: {
+                datasets: [{
+                    data: points,
+                    pointRadius: 1.25,
+                    pointHoverRadius: 2,
+                    backgroundColor: "rgba(25, 25, 25, 0.28)"
+                }]
+            },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: {
+                        min: 0,
+                        max: 24,
+                        ticks: {
+                            stepSize: 3,
+                            callback: value => `${value}:00`
+                        },
+                        title: { display: true, text: "Time of day" }
+                    },
+                    y: {
+                        min: -1,
+                        max: 8,
+                        ticks: {
+                            callback: value => pitchNames[value] || ""
+                        },
+                        title: { display: true, text: "Pitch" }
+                    }
+                },
+                plugins: { legend: { display: false }, tooltip: { enabled: false } }
+            }
+        });
+    }
+
+    async function loadTimeline() {
+        const scenario = document.getElementById("scenarioSelect").value;
+        const response = await fetch(`/api/notes/timeline?scenario=${encodeURIComponent(scenario)}`);
+        if (!response.ok) throw new Error("Could not load the timeline.");
+        const rows = await response.json();
+        const totals = Array(24).fill(0);
+        rows.forEach(row => totals[Number(row.hour)] = Number(row.total));
+
+        if (timelineChart) timelineChart.destroy();
+        timelineChart = new Chart(document.getElementById("timelineChart"), {
+            type: "line",
+            data: {
+                labels: Array.from({ length: 24 }, (_, hour) => `${hour}:00`),
+                datasets: [{ label: "Notes played", data: totals, tension: 0.2, fill: false }]
+            },
+            options: { responsive: true, maintainAspectRatio: false }
+        });
+    }
+
+    document.getElementById("scenarioSelect").addEventListener("change", () => {
+        loadTimeline().catch(error => console.error(error.message));
+    });
+
+    Promise.all([loadSummary(), loadStaff(), loadTimeline()]).catch(error => console.error(error.message));
+</script>
+</body>
+</html>
